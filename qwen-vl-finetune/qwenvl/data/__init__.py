@@ -26,12 +26,24 @@ VIDEOCHATGPT = {
     "data_path": "PATH_TO_VIDEOCHATGPT_DATA",
 }
 
+PAOMAODILOU_SAMPLE = {
+    "annotation_path": "/opt/tjh/Qwen3VL/dataset/paomaodilou_sample.jsonl",
+    "data_path": "/opt/tjh/Qwen3VL/dataset",
+}
+
+PAOMAODILOU_VAL = {
+    "annotation_path": "/opt/tjh/Qwen3VL/dataset/paomaodilou_val.jsonl",
+    "data_path": "/opt/tjh/Qwen3VL/dataset",
+}
+
 data_dict = {
     "cambrian_737k": CAMBRIAN_737K,
     "cambrian_737k_pack": CAMBRIAN_737K_PACK,
     "mp_doc": MP_DOC,
     "clevr_mc": CLEVR_MC,
     "videochatgpt": VIDEOCHATGPT,
+    "paomaodilou_sample": PAOMAODILOU_SAMPLE,
+    "paomaodilou_val": PAOMAODILOU_VAL,
 }
 
 
