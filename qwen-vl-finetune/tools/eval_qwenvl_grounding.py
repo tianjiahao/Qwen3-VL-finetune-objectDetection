@@ -43,7 +43,7 @@ def parse_args() -> argparse.Namespace:
         help="Where to write the evaluation report JSON",
     )
     ap.add_argument("--limit", type=int, default=0, help="Evaluate only the first N samples")
-    ap.add_argument("--max_new_tokens", type=int, default=256)
+    ap.add_argument("--max_new_tokens", type=int, default=1024)
     ap.add_argument("--iou_threshold", type=float, default=0.5)
     ap.add_argument(
         "--iou_thresholds",
@@ -273,6 +273,63 @@ def coco_like_summary(metrics_by_iou: Dict[str, Dict[str, float]]) -> Dict[str, 
     }
 
 
+def summarize_per_class_at_threshold(
+    gt_boxes: List[List[int]],
+    gt_labels: List[str],
+    pred_boxes: List[List[int]],
+    pred_labels: List[str],
+    threshold: float,
+) -> Dict[str, Dict[str, float]]:
+    classes = sorted(set(gt_labels) | set(pred_labels))
+    counts_by_class: Dict[str, Dict[str, int]] = {}
+    for cls in classes:
+        gt_indices = [i for i, label in enumerate(gt_labels) if label == cls]
+        pred_indices = [i for i, label in enumerate(pred_labels) if label == cls]
+
+        pairs: List[Tuple[float, int, int]] = []
+        for gi in gt_indices:
+            for pi in pred_indices:
+                iou = box_iou(gt_boxes[gi], pred_boxes[pi])
+                if iou >= threshold:
+                    pairs.append((iou, gi, pi))
+        pairs.sort(reverse=True)
+
+        matched_gt = set()
+        matched_pred = set()
+        for _, gi, pi in pairs:
+            if gi in matched_gt or pi in matched_pred:
+                continue
+            matched_gt.add(gi)
+            matched_pred.add(pi)
+
+        tp = len(matched_gt)
+        fp = len(pred_indices) - len(matched_pred)
+        fn = len(gt_indices) - len(matched_gt)
+        counts_by_class[cls] = {"tp": tp, "fp": fp, "fn": fn}
+
+    return counts_by_class
+
+
+def build_per_class_coco_like(
+    per_class_metrics_by_iou: Dict[str, Dict[str, Dict[str, float]]],
+    gt_by_class: Counter,
+    pred_by_class: Counter,
+) -> Dict[str, Dict[str, float]]:
+    summaries: Dict[str, Dict[str, float]] = {}
+    classes = sorted(set(gt_by_class) | set(pred_by_class) | set(per_class_metrics_by_iou))
+    for cls in classes:
+        metrics_by_iou = per_class_metrics_by_iou.get(cls, {})
+        coco_like = coco_like_summary(metrics_by_iou) if metrics_by_iou else coco_like_summary({})
+        coco_like.update(
+            {
+                "gt_instances": int(gt_by_class[cls]),
+                "pred_instances": int(pred_by_class[cls]),
+            }
+        )
+        summaries[cls] = coco_like
+    return summaries
+
+
 def safe_ratio(numerator: float, denominator: float) -> float:
     return numerator / denominator if denominator else 0.0
 
@@ -359,6 +416,9 @@ def main() -> None:
 
     total_counts = Counter()
     threshold_counts: Dict[float, Counter] = {thr: Counter() for thr in iou_thresholds}
+    threshold_class_counts: Dict[float, Dict[str, Counter]] = {
+        thr: defaultdict(Counter) for thr in iou_thresholds
+    }
     gt_by_class: Counter = Counter()
     pred_by_class: Counter = Counter()
     tp_by_class: Counter = Counter()
@@ -406,6 +466,15 @@ def main() -> None:
                 iou_threshold=threshold,
             )
             threshold_counts[threshold].update(threshold_sample_counts)
+            class_counts = summarize_per_class_at_threshold(
+                gt_boxes=gt_boxes,
+                gt_labels=gt_labels,
+                pred_boxes=pred_boxes,
+                pred_labels=pred_labels,
+                threshold=threshold,
+            )
+            for cls, counts in class_counts.items():
+                threshold_class_counts[threshold][cls].update(counts)
 
         sample_results.append(
             {
@@ -454,6 +523,23 @@ def main() -> None:
         )
 
     coco_like = coco_like_summary(metrics_by_iou)
+    per_class_metrics_by_iou: Dict[str, Dict[str, Dict[str, float]]] = defaultdict(dict)
+    for threshold in iou_thresholds:
+        for cls in classes:
+            counts = threshold_class_counts[threshold].get(cls, Counter())
+            summary = summarize_counts(
+                tp=counts.get("tp", 0),
+                fp=counts.get("fp", 0),
+                fn=counts.get("fn", 0),
+            )
+            summary.update(
+                {
+                    "gt_instances": int(gt_by_class[cls]),
+                    "pred_instances": int(pred_by_class[cls]),
+                }
+            )
+            per_class_metrics_by_iou[cls][f"{threshold:.2f}"] = summary
+    per_class_coco_like = build_per_class_coco_like(per_class_metrics_by_iou, gt_by_class, pred_by_class)
 
     report = {
         "model_path": str(model_path),
@@ -467,6 +553,8 @@ def main() -> None:
         "metrics_by_iou": metrics_by_iou,
         "coco_like": coco_like,
         "per_class": per_class,
+        "per_class_metrics_by_iou": per_class_metrics_by_iou,
+        "per_class_coco_like": per_class_coco_like,
         "sample_results": sample_results,
     }
 
@@ -476,6 +564,8 @@ def main() -> None:
     print(json.dumps(overall, ensure_ascii=False, indent=2))
     print("=== COCO-like ===")
     print(json.dumps(coco_like, ensure_ascii=False, indent=2))
+    print("=== Per Class COCO-like ===")
+    print(json.dumps(per_class_coco_like, ensure_ascii=False, indent=2))
     print("=== Per Class ===")
     print(json.dumps(per_class, ensure_ascii=False, indent=2))
     print(f"Saved report to: {output_json}")

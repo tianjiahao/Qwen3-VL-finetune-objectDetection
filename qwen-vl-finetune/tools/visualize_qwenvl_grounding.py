@@ -44,7 +44,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--dataset_root", type=Path, default=None, help="Root directory for resolving relative image paths in dataset_jsonl")
     ap.add_argument("--index", type=int, default=0, help="0-based sample index when using dataset_jsonl")
     ap.add_argument("--output_image", required=True, type=Path, help="Path to save the annotated image")
-    ap.add_argument("--max_new_tokens", type=int, default=256)
+    ap.add_argument("--max_new_tokens", type=int, default=1024)
     ap.add_argument("--attn_implementation", default="sdpa")
     ap.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--hide_ground_truth", action="store_true", help="Do not draw ground-truth boxes even if available")
@@ -218,7 +218,14 @@ def clip_boxes_to_image(
     return clipped_boxes, clipped_labels, clipped_scores, clipped_count, skipped_count
 
 
-def generate_prediction(model, processor, image_path: Path, prompt: str, device: str, max_new_tokens: int) -> str:
+def generate_prediction(
+    model,
+    processor,
+    image_path: Path,
+    prompt: str,
+    device: str,
+    max_new_tokens: int,
+) -> Tuple[str, bool]:
     messages = build_user_message(prompt, image_path)
     inputs = processor.apply_chat_template(
         messages,
@@ -241,11 +248,13 @@ def generate_prediction(model, processor, image_path: Path, prompt: str, device:
 
     prompt_len = inputs["input_ids"].shape[1]
     new_tokens = generated_ids[:, prompt_len:]
-    return processor.batch_decode(
+    decoded = processor.batch_decode(
         new_tokens,
         skip_special_tokens=True,
         clean_up_tokenization_spaces=False,
     )[0].strip()
+    reached_token_limit = int(new_tokens.shape[1]) >= int(max_new_tokens)
+    return decoded, reached_token_limit
 
 
 def get_font(size: int = 20) -> ImageFont.ImageFont:
@@ -350,7 +359,7 @@ def main() -> None:
     processor = AutoProcessor.from_pretrained(str(model_path))
     model = load_model(model_path, adapter_path, args.attn_implementation, args.device)
 
-    raw_text = generate_prediction(
+    raw_text, reached_token_limit = generate_prediction(
         model=model,
         processor=processor,
         image_path=image_path,
@@ -399,6 +408,10 @@ def main() -> None:
         )
     if not parse_ok:
         print("WARN: model output was not parsed as JSON; the raw response file contains the original text.")
+    if reached_token_limit:
+        print(
+            f"WARN: generation reached max_new_tokens={args.max_new_tokens}; if the JSON looks cut off, rerun with a larger value such as --max_new_tokens 2048."
+        )
 
 
 if __name__ == "__main__":

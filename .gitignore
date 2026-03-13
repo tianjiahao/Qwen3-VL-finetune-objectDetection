@@ -1,7 +1,7 @@
 # dataset 
 dataset/images
 dataset/val_images
-
+dataset/train500_images
 # model
 weight
 output

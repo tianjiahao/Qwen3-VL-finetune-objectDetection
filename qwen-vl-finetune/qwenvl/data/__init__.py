@@ -31,6 +31,11 @@ PAOMAODILOU_SAMPLE = {
     "data_path": "/opt/tjh/Qwen3VL/dataset",
 }
 
+PAOMAODILOU_TRAIN500_BALANCED = {
+    "annotation_path": "/opt/tjh/Qwen3VL/dataset/paomaodilou_train500_balanced.jsonl",
+    "data_path": "/opt/tjh/Qwen3VL/dataset",
+}
+
 PAOMAODILOU_VAL = {
     "annotation_path": "/opt/tjh/Qwen3VL/dataset/paomaodilou_val.jsonl",
     "data_path": "/opt/tjh/Qwen3VL/dataset",
@@ -43,6 +48,7 @@ data_dict = {
     "clevr_mc": CLEVR_MC,
     "videochatgpt": VIDEOCHATGPT,
     "paomaodilou_sample": PAOMAODILOU_SAMPLE,
+    "paomaodilou_train500_balanced": PAOMAODILOU_TRAIN500_BALANCED,
     "paomaodilou_val": PAOMAODILOU_VAL,
 }
 

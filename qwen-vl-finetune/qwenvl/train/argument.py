@@ -66,7 +66,7 @@ class TrainingArguments(transformers.TrainingArguments):
     coco_sync_eval_visible_devices: Optional[str] = field(default=None)
     coco_sync_eval_iou_thresholds: str = field(default="0.50,0.55,0.60,0.65,0.70,0.75,0.80,0.85,0.90,0.95")
     coco_sync_eval_limit: int = field(default=0)
-    coco_sync_eval_max_new_tokens: int = field(default=256)
+    coco_sync_eval_max_new_tokens: int = field(default=1024)
 
     ## Lora config
     lora_enable: bool = field(default=False)

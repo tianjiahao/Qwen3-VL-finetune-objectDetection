@@ -6,8 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${PROJECT_DIR}"
 
-# 4xT4-friendly Qwen3-VL SFT (LoRA) on a small sampled leak dataset.
-# Dataset is registered as 'paomaodilou_sample' in qwenvl/data/__init__.py
+# 4xT4-friendly Qwen3-VL SFT (LoRA) on a 500-image balanced leak dataset.
+# Dataset is registered as 'paomaodilou_train500_balanced' in qwenvl/data/__init__.py
 
 # Default to the 4 T4 GPUs unless the caller overrides it.
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-"0,1,2,3"}
@@ -31,37 +31,41 @@ fi
 DEEPSPEED_CONFIG=./scripts/zero2.json
 
 MODEL_ID=${MODEL_ID:-"/opt/tjh/Qwen3VL/weight/Qwen3-VL-4B-Instruct"}
-DATASETS=${DATASETS:-"paomaodilou_sample%100"}
+DATASETS=${DATASETS:-"paomaodilou_train500_balanced%100"}
 EVAL_DATASETS=${EVAL_DATASETS:-"paomaodilou_val%100"}
-OUTPUT_DIR=${OUTPUT_DIR:-"/opt/tjh/Qwen3VL/output/qwen3vl_4b_t4_lora_paomaodilou_sample_clean3cls_v3_vision"}
-RUN_NAME=${RUN_NAME:-"qwen3vl-4b-t4-lora-paomaodilou-sample-v3-vision"}
-LOG_FILE=${LOG_FILE:-"/opt/tjh/Qwen3VL/output/qwen3vl_4b_t4_lora_paomaodilou_sample_clean3cls_v3_vision/train.log"}
+OUTPUT_DIR=${OUTPUT_DIR:-"/opt/tjh/Qwen3VL/output/qwen3vl_4b_t4_lora_paomaodilou_train500_balanced_tuned"}
+RUN_NAME=${RUN_NAME:-"qwen3vl-4b-t4-lora-paomaodilou-train500-balanced-tuned"}
+LOG_FILE=${LOG_FILE:-"/opt/tjh/Qwen3VL/output/qwen3vl_4b_t4_lora_paomaodilou_train500_balanced_tuned/train.log"}
 
 # Common hyperparams (override via env vars when needed)
-NUM_EPOCHS=${NUM_EPOCHS:-10}
-GRAD_ACCUM=${GRAD_ACCUM:-1}
-LR=${LR:-1e-5}
-LOGGING_STEPS=${LOGGING_STEPS:-1}
+NUM_EPOCHS=${NUM_EPOCHS:-15}
+GRAD_ACCUM=${GRAD_ACCUM:-4}
+LR=${LR:-5e-5}
+LOGGING_STEPS=${LOGGING_STEPS:-5}
 SAVE_STEPS=${SAVE_STEPS:-50}
 EVAL_STEPS=${EVAL_STEPS:-50}
 MAX_STEPS=${MAX_STEPS:--1}
 EVAL_BATCH_SIZE=${EVAL_BATCH_SIZE:-1}
-EVAL_ACCUM_STEPS=${EVAL_ACCUM_STEPS:-1}
+EVAL_ACCUM_STEPS=${EVAL_ACCUM_STEPS:-4}
+DDP_TIMEOUT=${DDP_TIMEOUT:-7200}
 AUTO_RESUME=${AUTO_RESUME:-False}
-LORA_R=${LORA_R:-16}
-LORA_ALPHA=${LORA_ALPHA:-32}
+LORA_R=${LORA_R:-32}
+LORA_ALPHA=${LORA_ALPHA:-64}
 LORA_DROPOUT=${LORA_DROPOUT:-0.05}
 LOAD_BEST_MODEL_AT_END=${LOAD_BEST_MODEL_AT_END:-True}
-TUNE_MM_VISION=${TUNE_MM_VISION:-True}
+TUNE_MM_VISION=${TUNE_MM_VISION:-False}
 TUNE_MM_MLP=${TUNE_MM_MLP:-True}
 TUNE_MM_LLM=${TUNE_MM_LLM:-False}
-VISION_TOWER_LR=${VISION_TOWER_LR:-5e-6}
-MM_PROJECTOR_LR=${MM_PROJECTOR_LR:-2e-5}
+VISION_TOWER_LR=${VISION_TOWER_LR:-1e-6}
+MM_PROJECTOR_LR=${MM_PROJECTOR_LR:-5e-6}
+WARMUP_RATIO=${WARMUP_RATIO:-0.1}
+WEIGHT_DECAY=${WEIGHT_DECAY:-0.01}
 ENABLE_COCO_MONITOR=${ENABLE_COCO_MONITOR:-True}
 COCO_MONITOR_POLL_SECONDS=${COCO_MONITOR_POLL_SECONDS:-30}
 COCO_EVAL_LIMIT=${COCO_EVAL_LIMIT:-0}
 COCO_EVAL_DEVICE=${COCO_EVAL_DEVICE:-"cpu"}
 COCO_EVAL_VISIBLE_DEVICES=${COCO_EVAL_VISIBLE_DEVICES:-""}
+COCO_EVAL_MAX_NEW_TOKENS=${COCO_EVAL_MAX_NEW_TOKENS:-1024}
 SYNC_COCO_EVAL_ENABLE=${SYNC_COCO_EVAL_ENABLE:-True}
 COCO_DATASET_JSONL=${COCO_DATASET_JSONL:-"/opt/tjh/Qwen3VL/dataset/paomaodilou_val.jsonl"}
 COCO_DATASET_ROOT=${COCO_DATASET_ROOT:-"/opt/tjh/Qwen3VL/dataset"}
@@ -156,15 +160,16 @@ torchrun --nproc_per_node=${NPROC_PER_NODE} \
   --learning_rate ${LR} \
   --vision_tower_lr ${VISION_TOWER_LR} \
   --mm_projector_lr ${MM_PROJECTOR_LR} \
-  --warmup_ratio 0.03 \
-  --weight_decay 0 \
+  --warmup_ratio ${WARMUP_RATIO} \
+  --weight_decay ${WEIGHT_DECAY} \
   --lr_scheduler_type cosine \
   --max_grad_norm 1 \
   --max_steps ${MAX_STEPS} \
   --model_max_length 4096 \
-  --max_pixels 50176 \
-  --min_pixels 784 \
+  --max_pixels 200704 \
+  --min_pixels 3136 \
   --gradient_checkpointing True \
+  --ddp_timeout ${DDP_TIMEOUT} \
   --logging_steps ${LOGGING_STEPS} \
   --auto_resume ${AUTO_RESUME} \
   --prediction_loss_only True \
@@ -175,7 +180,7 @@ torchrun --nproc_per_node=${NPROC_PER_NODE} \
   --coco_sync_eval_visible_devices ${COCO_EVAL_VISIBLE_DEVICES} \
   --coco_sync_eval_iou_thresholds "0.50,0.55,0.60,0.65,0.70,0.75,0.80,0.85,0.90,0.95" \
   --coco_sync_eval_limit ${COCO_EVAL_LIMIT} \
-  --coco_sync_eval_max_new_tokens 256 \
+  --coco_sync_eval_max_new_tokens ${COCO_EVAL_MAX_NEW_TOKENS} \
   --do_eval True \
   --eval_strategy ${EVAL_STRATEGY} \
   --eval_steps ${EVAL_STEPS} \

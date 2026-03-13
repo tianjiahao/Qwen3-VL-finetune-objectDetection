@@ -20,6 +20,7 @@ import pathlib
 import subprocess
 import json
 import torch
+import torch.distributed as dist
 import transformers
 import sys
 from pathlib import Path
@@ -54,9 +55,19 @@ class SyncCocoEvalCallback(transformers.TrainerCallback):
     def on_save(self, args, state, control, **kwargs):
         if not self.training_args.coco_sync_eval_enable:
             return control
-        if getattr(args, "process_index", 0) != 0:
-            return control
         if not self.training_args.coco_sync_eval_dataset_jsonl:
+            return control
+
+        is_distributed = dist.is_available() and dist.is_initialized()
+        is_main_process = getattr(args, "process_index", 0) == 0
+
+        # Keep all ranks in lockstep during sync eval to avoid NCCL collective mismatch/timeouts.
+        if is_distributed:
+            dist.barrier()
+
+        if not is_main_process:
+            if is_distributed:
+                dist.barrier()
             return control
 
         checkpoint_dir = Path(args.output_dir) / f"checkpoint-{state.global_step}"
@@ -103,6 +114,7 @@ class SyncCocoEvalCallback(transformers.TrainerCallback):
 
         report = json.loads(output_json.read_text(encoding="utf-8"))
         coco = report.get("coco_like", {})
+        per_class_coco = report.get("per_class_coco_like", {})
         print(
             "[SYNC-COCO] "
             f"step={state.global_step} "
@@ -111,6 +123,24 @@ class SyncCocoEvalCallback(transformers.TrainerCallback):
             f"AP75={float(coco.get('AP75_like', 0.0)):.4f} "
             f"AR50={float(coco.get('AR50_like', 0.0)):.4f}"
         )
+        if per_class_coco:
+            print("[SYNC-COCO] Per-class metrics:")
+            print("[SYNC-COCO] class\tgt\tpred\tmAP50_95\tAP50\tAP75\tAR50")
+            for cls, metrics in sorted(
+                per_class_coco.items(),
+                key=lambda item: (-float(item[1].get("mAP50_95_like", 0.0)), item[0]),
+            ):
+                print(
+                    "[SYNC-COCO] "
+                    f"{cls}\t{int(metrics.get('gt_instances', 0))}\t{int(metrics.get('pred_instances', 0))}\t"
+                    f"{float(metrics.get('mAP50_95_like', 0.0)):.4f}\t"
+                    f"{float(metrics.get('AP50_like', 0.0)):.4f}\t"
+                    f"{float(metrics.get('AP75_like', 0.0)):.4f}\t"
+                    f"{float(metrics.get('AR50_like', 0.0)):.4f}"
+                )
+
+        if is_distributed:
+            dist.barrier()
         return control
 
 
@@ -290,7 +320,19 @@ def train():
     checkpoints = list(pathlib.Path(training_args.output_dir).glob("checkpoint-*"))
     if checkpoints and getattr(training_args, "auto_resume", False):
         logging.info("checkpoint found and auto_resume=True, resume training")
-        trainer.train(resume_from_checkpoint=True)
+        try:
+            trainer.train(resume_from_checkpoint=True)
+        except ValueError as exc:
+            # Hyper-parameter or trainable-module changes can alter optimizer groups,
+            # making old DeepSpeed optimizer states incompatible with current run.
+            if "different number of parameter groups" in str(exc):
+                logging.warning(
+                    "Auto-resume optimizer state is incompatible with current parameter groups; "
+                    "falling back to fresh optimizer/scheduler state while keeping current model init."
+                )
+                trainer.train()
+            else:
+                raise
     else:
         if checkpoints:
             logging.info(

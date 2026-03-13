@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Dict, List
 
@@ -190,6 +191,96 @@ def write_md(rows: List[Dict], out_md: Path) -> None:
     out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def collect_per_class_rows(report: Dict, checkpoint: str, step: int) -> List[Dict]:
+    per_class_coco = report.get("per_class_coco_like", {})
+    per_class = report.get("per_class", {})
+    classes = sorted(set(per_class_coco) | set(per_class))
+    rows: List[Dict] = []
+    for cls in classes:
+        coco = per_class_coco.get(cls, {})
+        basic = per_class.get(cls, {})
+        rows.append(
+            OrderedDict(
+                [
+                    ("checkpoint", checkpoint),
+                    ("step", step),
+                    ("class_name", cls),
+                    ("gt_instances", int(coco.get("gt_instances", basic.get("gt_instances", 0)))),
+                    ("pred_instances", int(coco.get("pred_instances", basic.get("pred_instances", 0)))),
+                    ("AP50_like", float(coco.get("AP50_like", 0.0))),
+                    ("AP75_like", float(coco.get("AP75_like", 0.0))),
+                    ("mAP50_95_like", float(coco.get("mAP50_95_like", 0.0))),
+                    ("AR50_like", float(coco.get("AR50_like", 0.0))),
+                    ("mAR50_95_like", float(coco.get("mAR50_95_like", 0.0))),
+                    ("mF1_50_95_like", float(coco.get("mF1_50_95_like", 0.0))),
+                    ("precision", float(basic.get("precision", 0.0))),
+                    ("recall", float(basic.get("recall", 0.0))),
+                    ("f1", float(basic.get("f1", 0.0))),
+                    ("tp", int(basic.get("tp", 0))),
+                    ("fp", int(basic.get("fp", 0))),
+                    ("fn", int(basic.get("fn", 0))),
+                ]
+            )
+        )
+    rows.sort(key=lambda row: (-row["mAP50_95_like"], row["class_name"]))
+    return rows
+
+
+def write_per_class_csv(rows: List[Dict], out_csv: Path) -> None:
+    fields = [
+        "checkpoint",
+        "step",
+        "class_name",
+        "gt_instances",
+        "pred_instances",
+        "AP50_like",
+        "AP75_like",
+        "mAP50_95_like",
+        "AR50_like",
+        "mAR50_95_like",
+        "mF1_50_95_like",
+        "precision",
+        "recall",
+        "f1",
+        "tp",
+        "fp",
+        "fn",
+    ]
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    with out_csv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: row.get(k, "") for k in fields})
+
+
+def write_per_class_md(rows: List[Dict], out_md: Path) -> None:
+    headers = [
+        "class_name",
+        "gt_instances",
+        "pred_instances",
+        "mAP50_95_like",
+        "AP50_like",
+        "AP75_like",
+        "AR50_like",
+        "mF1_50_95_like",
+        "precision",
+        "recall",
+        "f1",
+        "tp",
+        "fp",
+        "fn",
+    ]
+    out_md.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    lines.append("| " + " | ".join(headers) + " |")
+    lines.append("|" + "|".join(["---"] * len(headers)) + "|")
+    for row in rows:
+        vals = [str(row.get(h, "")) for h in headers]
+        lines.append("| " + " | ".join(vals) + " |")
+    out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def print_latest_table(rows: List[Dict]) -> None:
     print("[COCO-MON] Updated COCO-like table:", flush=True)
     print("checkpoint\tstep\tmAP50_95\tAP50\tAP75\tAR50\tmF1", flush=True)
@@ -198,6 +289,21 @@ def print_latest_table(rows: List[Dict]) -> None:
             f"{row['checkpoint']}\t{row['step']}\t"
             f"{row['mAP50_95_like']:.4f}\t{row['AP50_like']:.4f}\t{row['AP75_like']:.4f}\t"
             f"{row['AR50_like']:.4f}\t{row['mF1_50_95_like']:.4f}",
+            flush=True,
+        )
+
+
+def print_per_class_table(rows: List[Dict]) -> None:
+    if not rows:
+        return
+    print("[COCO-MON] Per-class COCO-like metrics:", flush=True)
+    print("class\tgt\tpred\tmAP50_95\tAP50\tAP75\tAR50\tmF1\ttp\tfp\tfn", flush=True)
+    for row in rows:
+        print(
+            f"{row['class_name']}\t{row['gt_instances']}\t{row['pred_instances']}\t"
+            f"{row['mAP50_95_like']:.4f}\t{row['AP50_like']:.4f}\t{row['AP75_like']:.4f}\t"
+            f"{row['AR50_like']:.4f}\t{row['mF1_50_95_like']:.4f}\t"
+            f"{row['tp']}\t{row['fp']}\t{row['fn']}",
             flush=True,
         )
 
@@ -221,6 +327,7 @@ def main() -> None:
         return
     table_csv = output_dir / "coco_like_table.csv"
     table_md = output_dir / "coco_like_table.md"
+    per_class_dir = output_dir / "coco_reports" / "per_class_tables"
 
     evaluated = set()
     rows: List[Dict] = []
@@ -277,6 +384,17 @@ def main() -> None:
             write_csv(rows, table_csv)
             write_md(rows, table_md)
             print_latest_table(rows)
+
+            per_class_rows = collect_per_class_rows(report, ckpt.name, parse_step(ckpt.name))
+            per_class_csv = per_class_dir / f"per_class_{ckpt.name}.csv"
+            per_class_md = per_class_dir / f"per_class_{ckpt.name}.md"
+            latest_csv = output_dir / "coco_like_per_class_latest.csv"
+            latest_md = output_dir / "coco_like_per_class_latest.md"
+            write_per_class_csv(per_class_rows, per_class_csv)
+            write_per_class_md(per_class_rows, per_class_md)
+            write_per_class_csv(per_class_rows, latest_csv)
+            write_per_class_md(per_class_rows, latest_md)
+            print_per_class_table(per_class_rows)
 
             evaluated.add(ckpt.name)
             had_new = True
