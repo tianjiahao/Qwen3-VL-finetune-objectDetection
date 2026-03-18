@@ -1,0 +1,8 @@
+# dataset 
+dataset/images
+dataset/val_images
+dataset/train500_images
+dataset/water300_images
+# model
+weight
+output
